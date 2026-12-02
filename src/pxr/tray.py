@@ -21,7 +21,7 @@ from .config import Config, Mapping, load_config, load_mapping
 from .icon import make_icon
 from .paths import APP_ID, APP_NAME, ensure_user_config, log_dir, user_dir
 from .settings_edit import LOCAL, parse_address, recent_hosts, remember_host, write_arena_address
-from .superhub_client import Rapporteur
+from .superhub_client import Rapporteur, lance_par_hub
 
 log = logging.getLogger("pxr.tray")
 _mutex = None
@@ -197,6 +197,19 @@ def main() -> int:
     hub = Rapporteur("pxr").demarrer(lambda: hub_state(gw))      # lancé par SuperHub : état envoyé chaque seconde
     if hub.actif:
         log.info("lancé par SuperHub : état envoyé à %s:%d", *hub.cible)
+    if lance_par_hub():                     # une seule icône près de l'horloge : celle du hub (0.2.3)
+        log.info("lancé par SuperHub : pas d'icône, arrêt par le hub")
+        stop = threading.Event()
+        wait_quit_signal(stop.set)
+        try:
+            while not stop.wait(1):
+                pass
+        except KeyboardInterrupt:
+            pass
+        hub.arreter()
+        gw.stop()
+        log.info("fin")
+        return 0
 
     import pystray  # importé ici : le module n'est utile qu'à l'application installée
     icons = {k: make_icon(k) for k in ("ok", "partial", "down")}

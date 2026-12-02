@@ -12,7 +12,13 @@ superhub (`superhub_client.py`). Ne rien y mettre de propre à un module.
    - details : liste de ``(libellé, valeur)``, affichée sous le module.
    Rien n'est envoyé si le module n'a pas été lancé par le hub (variable ``SUPERHUB_ETAT`` absente).
 
-Message (JSON, une trame UDP) : {"v": 1, "id", "pid", "niveau", "texte", "details": [[l, v], …]}.
+3. Actions (v2) : ``ecouter_actions(id, {nom: (libellé, fonction)}, rapporteur)`` crée un événement par action
+   (``Local\\superhub-<id>-act-<nom>``) ; le hub affiche les libellés (envoyés avec l'état) et signale l'événement.
+4. Sans icône : ``lance_par_hub()`` est vrai quand le hub a lancé le module ; le module n'affiche alors pas sa propre
+   icône près de l'horloge (une seule icône : celle du hub).
+
+Message (JSON, une trame UDP) : {"v": 2, "id", "pid", "niveau", "texte", "details": [[l, v], …],
+"actions": [[nom, libellé], …]}.
 """
 import ctypes
 import json
@@ -21,12 +27,46 @@ import socket
 import sys
 import threading
 
-VERSION_CONTRAT = 1
+VERSION_CONTRAT = 2
 ENV_ADRESSE = "SUPERHUB_ETAT"          # « 127.0.0.1:9330 », posé par le hub dans l'environnement du module
+
+
+def lance_par_hub():
+    return bool(os.environ.get(ENV_ADRESSE))
 
 
 def nom_evenement(mid):
     return "Local\\superhub-%s-quit" % mid
+
+
+def nom_action(mid, nom):
+    return "Local\\superhub-%s-act-%s" % (mid, nom)
+
+
+def ecouter_actions(mid, actions, rapporteur=None):
+    """``actions`` = {nom: (libellé, fonction)} : un fil par action attend son événement (remis à zéro à chaque
+    fois) et appelle la fonction. Les libellés partent avec l'état (``rapporteur``)."""
+    if rapporteur is not None:
+        rapporteur.actions = [[n, l] for n, (l, _f) in actions.items()]
+    if sys.platform != "win32":
+        return False
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateEventW.restype = ctypes.c_void_p
+    k32.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_bool, ctypes.c_wchar_p]
+    k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    for nom, (_l, fonction) in actions.items():
+        h = k32.CreateEventW(None, False, False, nom_action(mid, nom))      # auto-reset : un appel par signal
+        if not h:
+            continue
+
+        def attendre(h=h, fonction=fonction):
+            while k32.WaitForSingleObject(h, 0xFFFFFFFF) == 0:
+                try:
+                    fonction()
+                except Exception:                          # noqa: BLE001 — une action ratée ne tue pas le module
+                    pass
+        threading.Thread(target=attendre, daemon=True, name="superhub-action-" + nom).start()
+    return True
 
 
 def ecouter_arret(mid, fonction, nom=None):
@@ -61,6 +101,7 @@ class Rapporteur:
                 self.cible = None
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM) if self.cible else None
         self._stop = threading.Event()
+        self.actions = []                  # [[nom, libellé]] : boutons proposés par le hub (ecouter_actions)
 
     @property
     def actif(self):
@@ -70,7 +111,7 @@ class Rapporteur:
         if not self.sock:
             return False
         msg = {"v": VERSION_CONTRAT, "id": self.mid, "pid": os.getpid(), "niveau": niveau, "texte": texte,
-               "details": [[str(l), str(v)] for l, v in details]}
+               "details": [[str(l), str(v)] for l, v in details], "actions": list(self.actions)}
         try:
             self.sock.sendto(json.dumps(msg, ensure_ascii=False).encode("utf-8")[:8000], self.cible)
             return True

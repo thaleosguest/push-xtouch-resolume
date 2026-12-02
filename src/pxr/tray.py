@@ -21,6 +21,7 @@ from .config import Config, Mapping, load_config, load_mapping
 from .icon import make_icon
 from .paths import APP_ID, APP_NAME, ensure_user_config, log_dir, user_dir
 from .settings_edit import LOCAL, parse_address, recent_hosts, remember_host, write_arena_address
+from .superhub_client import Rapporteur
 
 log = logging.getLogger("pxr.tray")
 _mutex = None
@@ -148,6 +149,33 @@ def overall(gw: Gateway) -> str:
     return "ok" if all(devices) else "partial"
 
 
+def hub_state(gw: Gateway) -> tuple[str, str, list[tuple[str, str]]]:
+    """État envoyé à SuperHub (contrat « mode hub », superhub_client.py) : niveau, texte, détails — en anglais,
+    comme les écrans du hub. Rouge = Arena injoignable ou passerelle arrêtée ; orange = un contrôleur manque."""
+    s = gw.status
+
+    def yn(v: bool | None, on: str = "connected", off: str = "not connected") -> str:
+        return "disabled" if v is None else (on if v else off)
+
+    where = f" {s.arena_where}" if s.arena_where else ""
+    if gw.error:
+        arena = "error (see pxr log)"
+    elif s.arena:
+        arena = f"connected{where}" + (f" — {s.composition}" if s.composition else "")
+    else:
+        arena = f"OFFLINE{where}" + (f" — {s.arena_error}" if s.arena_error else "")
+    details = [("Arena", arena)]
+    if s.push_midi is not None:
+        details.append(("Push 2", f"{yn(s.push_midi)}, display {yn(s.push_display, 'OK', 'absent')}"))
+    details += [(name, yn(ok)) for name, ok in s.mcu.items()]
+    state = overall(gw)
+    if gw.error or state == "down":
+        return "rouge", "Gateway stopped on an error" if gw.error else "Arena offline", details
+    if state == "partial":
+        return "orange", "Arena connected, a controller is missing", details
+    return "vert", "Arena connected" + (f" — {s.composition}" if s.composition else ""), details
+
+
 def _yn(v: bool | None, on: str = "connecté", off: str = "absent") -> str:
     return "désactivé" if v is None else (on if v else off)
 
@@ -166,6 +194,9 @@ def main() -> int:
     log.info("%s %s — réglages %s", APP_NAME, __version__, user_dir())
     gw = Gateway()
     gw.start(cfg, mapping)
+    hub = Rapporteur("pxr").demarrer(lambda: hub_state(gw))      # lancé par SuperHub : état envoyé chaque seconde
+    if hub.actif:
+        log.info("lancé par SuperHub : état envoyé à %s:%d", *hub.cible)
 
     import pystray  # importé ici : le module n'est utile qu'à l'application installée
     icons = {k: make_icon(k) for k in ("ok", "partial", "down")}
@@ -279,6 +310,7 @@ def main() -> int:
 
     def quit_(icon, _item) -> None:
         running.clear()
+        hub.arreter()
         gw.stop()
         icon.stop()
 

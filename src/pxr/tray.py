@@ -20,6 +20,7 @@ from .app import Status, run
 from .config import Config, Mapping, load_config, load_mapping
 from .icon import make_icon
 from .paths import APP_ID, APP_NAME, ensure_user_config, log_dir, user_dir
+from .settings_edit import LOCAL, parse_address, recent_hosts, remember_host, write_arena_address
 
 log = logging.getLogger("pxr.tray")
 _mutex = None
@@ -58,9 +59,30 @@ def wait_quit_signal(on_quit) -> None:
 
 def message_box(text: str, error: bool = False) -> None:
     if sys.platform == "win32":
-        ctypes.windll.user32.MessageBoxW(0, text, APP_NAME, 0x10 if error else 0x40)
+        ctypes.windll.user32.MessageBoxW(0, text, APP_NAME, (0x10 if error else 0x40) | 0x40000)   # premier plan
     else:
         print(text)
+
+
+def ask_yes_no(text: str) -> bool:
+    if sys.platform != "win32":
+        return True
+    return ctypes.windll.user32.MessageBoxW(0, text, APP_NAME, 0x4 | 0x20 | 0x40000) == 6   # Oui/Non -> IDYES
+
+
+def ask_address(initial: str) -> str | None:
+    """Petite fenêtre de saisie (tkinter), au premier plan. None si annulé."""
+    import tkinter as tk
+    from tkinter import simpledialog
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    try:
+        return simpledialog.askstring(
+            APP_NAME, "Adresse de la machine d'Arena :\nIP, nom ou IP:port — 127.0.0.1 = Arena sur ce PC",
+            initialvalue=initial, parent=root)
+    finally:
+        root.destroy()
 
 
 def setup_logging(level: str) -> None:
@@ -188,6 +210,8 @@ def main() -> int:
     def open_settings(_icon, _item) -> None:
         os.startfile(user_dir())
 
+    current = {"cfg": cfg}
+
     def restart(icon, _item) -> None:
         try:
             new_cfg, new_map = load_settings()
@@ -199,6 +223,59 @@ def main() -> int:
         log.info("redémarrage demandé")
         gw.stop()
         gw.start(new_cfg, new_map)
+        current["cfg"] = new_cfg
+
+    # ─── adresse d'Arena (sous-menu) ────────────────────────────────────
+    def address_of(c: Config) -> str:
+        return c.arena.host if c.arena.port == 8080 else f"{c.arena.host}:{c.arena.port}"
+
+    def apply_address(icon, address: str) -> None:
+        """Thread : vérifie l'adresse (diagnostic), l'enregistre dans config.yaml, redémarre la passerelle."""
+        from .diag import check
+        try:
+            host, port = parse_address(address)
+        except ValueError as e:
+            message_box(f"Adresse invalide : {e}", error=True)
+            return
+        ok, report = check(host, port or current["cfg"].arena.port)
+        if not ok and not ask_yes_no(f"Arena ne répond pas à {address}.\n\n{report}\n\n"
+                                     "Enregistrer cette adresse quand même ? (la passerelle attendra Arena)"):
+            return
+        try:
+            write_arena_address(user_dir() / "config.yaml", host, port)
+            remember_host(user_dir(), address)
+        except OSError as e:
+            message_box(f"Impossible d'écrire les réglages :\n{e}", error=True)
+            return
+        log.info("adresse d'Arena changée : %s", address)
+        restart(icon, None)
+        icon.update_menu()
+
+    def choose(address: str):
+        def action(icon, _item) -> None:
+            threading.Thread(target=apply_address, args=(icon, address), name="adresse", daemon=True).start()
+        return action
+
+    def is_current(address: str):
+        def checked(_item) -> bool:
+            return address == address_of(current["cfg"])
+        return checked
+
+    def other_address(icon, _item) -> None:
+        def work() -> None:
+            address = ask_address(address_of(current["cfg"]))
+            if address:
+                apply_address(icon, address)
+        threading.Thread(target=work, name="adresse", daemon=True).start()
+
+    def address_items():
+        cur = address_of(current["cfg"])
+        addresses = [cur] + [a for a in recent_hosts(user_dir()) if a != cur]
+        if LOCAL not in addresses:
+            addresses.append(LOCAL)
+        items = [pystray.MenuItem("Ce PC (127.0.0.1)" if a == LOCAL else a, choose(a), checked=is_current(a),
+                                  radio=True) for a in addresses]
+        return items + [pystray.Menu.SEPARATOR, pystray.MenuItem("Autre adresse…", other_address)]
 
     def quit_(icon, _item) -> None:
         running.clear()
@@ -211,6 +288,7 @@ def main() -> int:
         pystray.MenuItem(line_push, None, enabled=False),
         pystray.MenuItem(line_mcu, None, enabled=False),
         pystray.Menu.SEPARATOR,
+        pystray.MenuItem("Adresse d'Arena", pystray.Menu(address_items)),
         pystray.MenuItem("Diagnostic Arena", diagnose),
         pystray.MenuItem("Ouvrir le journal", open_log),
         pystray.MenuItem("Ouvrir les réglages", open_settings),

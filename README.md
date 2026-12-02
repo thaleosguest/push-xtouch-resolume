@@ -55,6 +55,10 @@ arena:
 
 Puis **Redémarrer** depuis l'icône. En console : `python -m pxr --host 192.168.1.50`.
 
+Plus simple : clic droit sur l'icône → **Adresse d'Arena**. Le sous-menu propose « Ce PC (127.0.0.1) », les
+adresses déjà utilisées et **Autre adresse…** (IP, nom ou `IP:port`). La passerelle vérifie l'adresse, l'enregistre
+dans `config.yaml` (seule la ligne `host:` change, commentaires conservés) et redémarre.
+
 **Diagnostic :** `python -m pxr --check`, ou **Diagnostic Arena** dans le menu de l'icône. En moins de 5 s, il teste
 le nom d'hôte, le port du webserver, l'API REST et le WebSocket, et indique la piste à suivre si une étape échoue
 (pare-feu, webserver non activé, mauvais port…).
